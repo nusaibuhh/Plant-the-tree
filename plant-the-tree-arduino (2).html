@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Plant the Tree</title>
+<meta name="claude:search" content="A small browser maze game. Move with the arrow keys, shoot with space, reach the sapling at the far end of the maze, stand beside it to plant it, then defend it from enemies until it grows. Top-down arcade style, similar to a tiny tower-defense maze shooter.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#e9efe3;--fg:#1f2d22;--muted:#5a6b5d;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101a13;--fg:#e6efe3;--muted:#8fa593}}
+:root[data-theme="dark"]{--bg:#101a13;--fg:#e6efe3;--muted:#8fa593}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Courier New",Courier,monospace;display:flex;flex-direction:column;align-items:center;gap:10px;padding:14px}
+h1{margin:0;font-size:1.5rem;font-weight:700}
+#hud{font-size:1rem;min-height:1.4em;text-align:center}
+canvas{image-rendering:pixelated;width:100%;max-width:672px;height:auto;border-radius:12px;border:3px solid #3b5a3f;background:#18261b;display:block}
+button{font:inherit;padding:6px 14px;border-radius:8px;border:2px solid #3b5a3f;background:transparent;color:var(--fg);cursor:pointer}
+#raw{font-size:.8rem;color:var(--muted);min-height:1.2em}
+p{margin:0;color:var(--muted);font-size:.9rem;text-align:center;max-width:60ch}
+</style>
+</head>
+<body>
+<h1>Plant the Tree</h1>
+<div id="hud"></div>
+<button id="conn">Connect Arduino</button>
+<div id="raw"></div>
+<canvas id="c"></canvas>
+<p>Arrows or WASD to move, Space to shoot. Reach the sapling, stand beside it until it is planted, then guard it while it grows. Press R to restart.</p>
+<script>
+const T=32,W=21,H=15,D=[[1,0],[-1,0],[0,1],[0,-1]];
+const M=`#####################
+#S..#.....#.....#...#
+#.#.#.###.#.###.#.#.#
+#.#...#...#...#...#.#
+#.#####.#####.#####.#
+#.......#.....#.....#
+###.###.#.###.#.###.#
+#...#...#.#...#.#...#
+#.###.###.#.###.#.###
+#.#.....#...#...#...#
+#.#.###.#####.###.#.#
+#...#.........#...#.#
+#.#######.###.#.###.#
+#.........#...#....T#
+#####################`.split('\n');
+const cv=document.getElementById('c'),g=cv.getContext('2d'),hud=document.getElementById('hud');
+cv.width=W*T;cv.height=H*T;
+const wall=[];let start,tree;
+M.forEach((r,y)=>{wall[y]=[];[...r].forEach((ch,x)=>{wall[y][x]=ch==='#';if(ch==='S')start={x,y};if(ch==='T')tree={x,y}})});
+const tp={x:(tree.x+.5)*T,y:(tree.y+.5)*T};
+function field(tx,ty){const d=Array.from({length:H},()=>Array(W).fill(1e9));d[ty][tx]=0;const q=[[tx,ty]];
+ for(let i=0;i<q.length;i++){const[x,y]=q[i];for(const[dx,dy]of D){const nx=x+dx,ny=y+dy;
+  if(nx>=0&&ny>=0&&nx<W&&ny<H&&!wall[ny][nx]&&d[ny][nx]>d[y][x]+1){d[ny][nx]=d[y][x]+1;q.push([nx,ny])}}}return d}
+const treeF=field(tree.x,tree.y);
+const open=[];wall.forEach((r,y)=>r.forEach((w,x)=>{if(!w)open.push([x,y])}));
+const hit=(x,y,r)=>[[-r,-r],[r,-r],[-r,r],[r,r]].some(([a,b])=>wall[Math.floor((y+b)/T)][Math.floor((x+a)/T)]);
+const keys={};let p,es,bs,plant,grow,thp,score,state,spawnT,shotT,face,pf,pfKey,inv,last=0;
+let lastAxis='x',prevIr=null,prevIr2=null;
+const ext={l:0,r:0,u:0,d:0,fire:0};
+function reset(){p={x:(start.x+.5)*T,y:(start.y+.5)*T,hp:5};inv=0;es=[];bs=[];plant=0;grow=0;thp=10;score=0;state='play';spawnT=3;shotT=0;face=[1,0];pfKey='';}
+reset();
+addEventListener('keydown',e=>{
+ const k=e.key.toLowerCase();
+ if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k))e.preventDefault();
+ keys[k]=true;
+ if(['arrowleft','arrowright','a','d'].includes(k))lastAxis='x';
+ if(['arrowup','arrowdown','w','s'].includes(k))lastAxis='y';
+ if(k==='r')reset();});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false});
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
+function step(dt){
+ let dx=(keys.arrowright||keys.d||ext.r?1:0)-(keys.arrowleft||keys.a||ext.l?1:0);
+ let dy=(keys.arrowdown||keys.s||ext.d?1:0)-(keys.arrowup||keys.w||ext.u?1:0);
+ if(dx&&dy){if(lastAxis==='x')dy=0;else dx=0}
+ if(dx||dy){const l=Math.hypot(dx,dy);dx/=l;dy/=l;face=[dx,dy];
+  const nx=p.x+dx*115*dt;if(!hit(nx,p.y,10))p.x=nx;
+  const ny=p.y+dy*115*dt;if(!hit(p.x,ny,10))p.y=ny;}
+ const ptx=Math.floor(p.x/T),pty=Math.floor(p.y/T),key=ptx+','+pty;
+ if(key!==pfKey){pfKey=key;pf=field(ptx,pty)}
+ shotT-=dt;inv-=dt;
+ if((keys[' ']||ext.fire)&&shotT<=0){bs.push({x:p.x,y:p.y,vx:face[0]*430,vy:face[1]*430});shotT=.22}
+ for(const b of bs){b.x+=b.vx*dt;b.y+=b.vy*dt;
+  if(wall[Math.floor(b.y/T)][Math.floor(b.x/T)])b.dead=1;
+  for(const e of es)if(!e.dead&&!b.dead&&Math.hypot(e.x-b.x,e.y-b.y)<14){e.dead=1;b.dead=1;score++}}
+ bs=bs.filter(b=>!b.dead);
+ spawnT-=dt;
+ if(spawnT<=0&&es.length<14){spawnT=Math.max(.9,2.8-score*.04);
+  for(let i=0;i<25;i++){const[x,y]=open[Math.random()*open.length|0];
+   const cx=(x+.5)*T,cy=(y+.5)*T;
+   if(Math.hypot(cx-p.x,cy-p.y)>170&&Math.hypot(cx-tp.x,cy-tp.y)>100){es.push({x:cx,y:cy});break}}}
+ for(const e of es){
+  const ex=Math.floor(e.x/T),ey=Math.floor(e.y/T);
+  const usePlayer=plant<1||pf[ey][ex]<6;
+  const f=usePlayer?pf:treeF,tgt=usePlayer?p:tp;
+  let tx=tgt.x,ty=tgt.y;
+  if(f[ey][ex]>0){let best=f[ey][ex];
+   for(const[ax,ay]of D){const v=f[ey+ay][ex+ax];if(v<best){best=v;tx=(ex+ax+.5)*T;ty=(ey+ay+.5)*T}}}
+  const l=Math.hypot(tx-e.x,ty-e.y)||1,s=(usePlayer?62:52)*dt;
+  if(l>2){e.x+=(tx-e.x)/l*s;e.y+=(ty-e.y)/l*s}
+  if(Math.hypot(e.x-tp.x,e.y-tp.y)<22)thp-=.5*dt;
+  if(inv<=0&&Math.hypot(e.x-p.x,e.y-p.y)<18){p.hp--;inv=1.2;e.dead=1}}
+ es=es.filter(e=>!e.dead);
+ const near=Math.hypot(p.x-tp.x,p.y-tp.y)<50;
+ if(plant<1){plant=near?Math.min(1,plant+dt/7):Math.max(0,plant-dt/25)}
+ else grow=Math.min(1,grow+dt/30);
+ if(p.hp<=0||thp<=0)state='lose';
+ else if(grow>=1)state='win';
+}
+const PERSON=['..hhhh..','.hhhhhh.','.hssssh.','.sesses.','..ssss..','.bbbbbb.','sbbbbbbs','.bbbbbb.','.pp..pp.','.kk..kk.'];
+const PP={h:'#5a3a22',s:'#f2c9a0',e:'#111',b:'#3d8bd9',p:'#2b3a67',k:'#1a1a1a'};
+const GHA=['..wwwwww..','.wwwwwwww.','wwwwwwwwww','wweewweeww','wweewweeww','wwwwwwwwww','wwwwwwwwww','wwwwwwwwww','w.ww.ww.ww'];
+const GHB=GHA.slice(0,8).concat(['.ww.ww.ww.']);
+const GP={w:'#e8f0ff',e:'#1a1a2e'};
+const SAP=['...gg...','..gggg..','...gg...','....b...','....b...','..dddd..'];
+const TREE=['...gggggg...','.gggGggggGg.','gggggggggggg','gGggggggGggg','gggggggggggg','.gggGgggggg.','..gggggggg..','.....bb.....','.....bb.....','.....bb.....','...dddddd...'];
+const TP={g:'#3fae4a',G:'#2f8a3a',b:'#7a4e2a',d:'#5a3b21'};
+function spr(rows,pal,cx,cy,s,flip){const w=rows[0].length,h=rows.length,x0=Math.round(cx-w*s/2),y0=Math.round(cy-h*s/2);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){const c=rows[y][flip?w-1-x:x];if(c!=='.'){g.fillStyle=pal[c];g.fillRect(x0+x*s,y0+y*s,s,s)}}}
+function draw(){
+ g.clearRect(0,0,cv.width,cv.height);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+  if(wall[y][x]){g.fillStyle='#4a5a4e';g.fillRect(x*T,y*T,T,T);g.fillStyle='#5f7164';g.fillRect(x*T+2,y*T+2,T-4,T-6)}
+  else{g.fillStyle=(x+y)%2?'#203524':'#1d3021';g.fillRect(x*T,y*T,T,T)}}
+ g.textAlign='center';g.textBaseline='middle';
+ if(grow<.25)spr(SAP,TP,tp.x,tp.y,3);else spr(TREE,TP,tp.x,tp.y-4,grow<.7?2:3);
+ if(plant>0&&grow<1){const w=44,v=plant<1?plant:grow;
+  g.fillStyle='#0008';g.fillRect(tp.x-w/2,tp.y+22,w,6);
+  g.fillStyle=plant<1?'#e8c14a':'#6fd16f';g.fillRect(tp.x-w/2,tp.y+22,w*v,6)}
+ const fl=Math.floor(last/250)%2;
+ es.forEach((e,i)=>spr(fl?GHA:GHB,GP,e.x,e.y+Math.round(Math.sin(last/200+i)*2),2));
+ g.fillStyle='#ffe27a';for(const b of bs)g.fillRect(Math.round(b.x)-3,Math.round(b.y)-3,6,6);
+ if(inv<=0||Math.floor(inv*10)%2){
+  spr(PERSON,PP,p.x,p.y,2,face[0]<0)}
+ if(state!=='play'){
+  g.fillStyle='#000b';g.fillRect(0,0,cv.width,cv.height);g.fillStyle='#fff';
+  g.font='bold 30px "Courier New",monospace';
+  g.fillText(state==='win'?'The tree is fully grown!':(thp<=0?'The tree was destroyed':'You were defeated'),cv.width/2,cv.height/2-14);
+  g.font='16px "Courier New",monospace';g.fillText('Enemies shot: '+score+'. Press R to play again.',cv.width/2,cv.height/2+24)}
+ const status=plant<1?(plant>0?'Planting… stay close':'Find the sapling at the far end of the maze'):'Growing… defend the tree';
+ hud.textContent='Health '+'♥'.repeat(Math.max(0,p.hp))+'   Tree '+Math.max(0,Math.ceil(thp))+'/10   Score '+score+'   '+status;
+}
+function loop(t){const dt=Math.min(.05,(t-last)/1000||0);last=t;if(state==='play')step(dt);draw();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+const conn=document.getElementById('conn'),raw=document.getElementById('raw');
+conn.onclick=async()=>{
+ if(!('serial' in navigator)){conn.textContent='Use Chrome or Edge on desktop';return}
+ try{
+  const port=await navigator.serial.requestPort();
+  await port.open({baudRate:9600});
+  conn.textContent='Arduino connected';conn.disabled=true;
+  const dec=new TextDecoderStream();port.readable.pipeTo(dec.writable);
+  const rd=dec.readable.getReader();let buf='';
+  for(;;){
+   const{value,done}=await rd.read();if(done)break;buf+=value;
+   let i;while((i=buf.indexOf('\n'))>=0){
+    const line=buf.slice(0,i).trim();buf=buf.slice(i+1);
+    const a=line.split(',').map(Number);
+    if(a.length===3&&!a.some(isNaN)){
+     const[ir,ir2,btn]=a;
+     if(ir!==prevIr){if(prevIr!==null)lastAxis='x';prevIr=ir}
+     if(ir2!==prevIr2){if(prevIr2!==null)lastAxis='y';prevIr2=ir2}
+     ext.l=ir===0;ext.r=ir===1;
+     ext.u=ir2===0;
+     ext.d=ir2===1;
+     ext.fire=btn===1;
+     raw.textContent='IR1 '+ir+'  IR2 '+ir2+'  button '+btn;
+    }}}
+ }catch(e){conn.textContent='Connect failed: '+e.message;conn.disabled=false}
+ for(const k in ext)ext[k]=0;
+};
+</script>
+</body>
+</html>
